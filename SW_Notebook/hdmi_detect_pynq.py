@@ -21,7 +21,7 @@ from enum import Enum
 
 import cv2
 import numpy as np
-from pynq import Overlay, allocate
+from pynq import MMIO, Overlay, allocate
 from pynq.lib.video import VideoMode
 
 PROJECT_DIR = "/home/xilinx/jupyter_notebooks/PynqZ2-ORB-Accelerator"
@@ -501,25 +501,28 @@ def parse_descriptors(buf, count):
 
 
 def resolve_ref_paths(user_refs):
-    images_dir = os.path.join(PROJECT_DIR, "images", "refs")
+    refs_dir = os.path.join(PROJECT_DIR, "images", "refs")
+    images_dir = os.path.join(PROJECT_DIR, "images")
     valid_ext = (".jpg", ".jpeg", ".png", ".bmp")
     if not user_refs:
-        if not os.path.isdir(images_dir):
-            raise RuntimeError(f"Dossier images introuvable : {images_dir}")
-        refs = sorted([
-            os.path.join(images_dir, f)
-            for f in os.listdir(images_dir)
-            if f.lower().endswith(valid_ext) and "_ref" in f.lower()
-        ])
-        if not refs:
-            raise RuntimeError(f"Aucune image '*_ref.*' trouvée dans {images_dir}")
-        return refs
+        for search_dir in (refs_dir, images_dir):
+            if os.path.isdir(search_dir):
+                refs = sorted([
+                    os.path.join(search_dir, f)
+                    for f in os.listdir(search_dir)
+                    if f.lower().endswith(valid_ext) and "_ref" in f.lower()
+                ])
+                if refs:
+                    return refs
+        raise RuntimeError(f"Aucune image '*_ref.*' trouvée dans {refs_dir} ni {images_dir}")
 
     resolved = []
     for item in user_refs:
         candidates = [
             item,
             os.path.join(PROJECT_DIR, item),
+            os.path.join(refs_dir, item),
+            os.path.join(refs_dir, os.path.basename(item)),
             os.path.join(images_dir, item),
             os.path.join(images_dir, os.path.basename(item)),
         ]
@@ -528,6 +531,104 @@ def resolve_ref_paths(user_refs):
             raise FileNotFoundError(f"Image de reference introuvable sur la PYNQ : {item}")
         resolved.append(found)
     return resolved
+
+
+class _RawHdmiChannel:
+    def __init__(self, parent, is_s2mm):
+        self._parent = parent
+        self._is_s2mm = is_s2mm
+        self.mode = None
+        self.running = False
+
+    def start(self):
+        if self.mode is None:
+            raise RuntimeError("VideoMode non defini sur RawHdmiVDMA")
+        w, h = self.mode.width, self.mode.height
+        self._parent._ensure_frames(w, h)
+        mmio = self._parent._mmio
+        stride = w * 3
+        cr_off = 0x30 if self._is_s2mm else 0x00
+        sr_off = 0x34 if self._is_s2mm else 0x04
+        frm_off = 0xA8 if self._is_s2mm else 0x58
+        hsize_off = 0xA4 if self._is_s2mm else 0x54
+        vsize_off = 0xA0 if self._is_s2mm else 0x50
+        addr_offs = (0xAC, 0xB0, 0xB4) if self._is_s2mm else (0x5C, 0x60, 0x64)
+
+        mmio.write(cr_off, 0x04)
+        t0 = time.monotonic()
+        while mmio.read(cr_off) & 0x4:
+            if time.monotonic() - t0 > 0.5:
+                break
+        mmio.write(sr_off, 0xFFFFFFFF)
+        mmio.write(cr_off, 0x8B)
+        for off, buf in zip(addr_offs, self._parent._frames):
+            mmio.write(off, int(buf.physical_address))
+        mmio.write(frm_off, stride if self._is_s2mm else ((1 << 24) | stride))
+        mmio.write(hsize_off, stride)
+        mmio.write(vsize_off, h)
+        self.running = True
+
+    def stop(self):
+        mmio = self._parent._mmio
+        cr_off = 0x30 if self._is_s2mm else 0x00
+        mmio.write(cr_off, 0x04)
+        t0 = time.monotonic()
+        while mmio.read(cr_off) & 0x4:
+            if time.monotonic() - t0 > 0.5:
+                break
+        self.running = False
+
+    def tie(self, other):
+        if self.mode is not None and other.mode is None:
+            other.mode = self.mode
+        if other.running:
+            other.start()
+
+
+class RawHdmiVDMA:
+    def __init__(self, base_addr=0x43010000, addr_range=0x10000):
+        self._mmio = MMIO(base_addr, addr_range)
+        self._frames = []
+        self._dims = None
+        self.readchannel = _RawHdmiChannel(self, is_s2mm=True)
+        self.writechannel = _RawHdmiChannel(self, is_s2mm=False)
+
+    def _ensure_frames(self, w, h):
+        if self._dims == (w, h) and len(self._frames) == 3:
+            return
+        self._free_frames()
+        self._frames = [allocate(shape=(h, w, 3), dtype=np.uint8) for _ in range(3)]
+        self._dims = (w, h)
+
+    def _free_frames(self):
+        for f in self._frames:
+            try:
+                f.close()
+            except Exception:
+                pass
+        self._frames = []
+        self._dims = None
+
+    def close(self):
+        if self.writechannel.running:
+            self.writechannel.stop()
+        if self.readchannel.running:
+            self.readchannel.stop()
+        self._free_frames()
+
+
+def get_hdmi_vdma(ov):
+    try:
+        return ov.hdmi.axi_vdma_0
+    except AttributeError:
+        info = ov.ip_dict.get("hdmi/axi_vdma_0", {})
+        base_addr = info.get("phys_addr", 0x43010000)
+        addr_range = info.get("addr_range", 0x10000)
+        print(
+            f"[PYNQ] Fallback MMIO pour hdmi/axi_vdma_0 (0x{base_addr:08x}, range=0x{addr_range:x})",
+            flush=True,
+        )
+        return RawHdmiVDMA(base_addr, addr_range)
 
 
 def main():
@@ -563,6 +664,7 @@ def main():
 
     tpg = overlay.v_tpg_0
     vdma = overlay.dma_block.axi_vdma_0
+    hdmi_vdma = get_hdmi_vdma(overlay)
     dma = overlay.dma_block.axi_dma_0
     image_resolution = overlay.axi_gpios.axi_gpio_1
     threshold_gpio = overlay.axi_gpios.axi_gpio_2
@@ -617,6 +719,10 @@ def main():
         stream_switch.write(0x000, 0x2)
         if vdma.readchannel.running:
             vdma.readchannel.stop()
+        if hdmi_vdma.writechannel.running:
+            hdmi_vdma.writechannel.stop()
+        if hdmi_vdma.readchannel.running:
+            hdmi_vdma.readchannel.stop()
 
         image_resolution.channel1.write(IN_HEIGHT, 0xFFFFFFFF)
         image_resolution.channel2.write(IN_WIDTH, 0xFFFFFFFF)
@@ -718,6 +824,10 @@ def main():
 
         if vdma.readchannel.running:
             vdma.readchannel.stop()
+        if hdmi_vdma.writechannel.running:
+            hdmi_vdma.writechannel.stop()
+        if hdmi_vdma.readchannel.running:
+            hdmi_vdma.readchannel.stop()
 
         image_resolution.channel1.write(IN_HEIGHT, 0xFFFFFFFF)
         image_resolution.channel2.write(IN_WIDTH, 0xFFFFFFFF)
@@ -732,6 +842,13 @@ def main():
 
         stream_switch.write(0x040, VideoSource.HDMI.value[1])
         stream_switch.write(0x000, 0x2)
+
+        hdmi_mode = VideoMode(IN_WIDTH, IN_HEIGHT, 24)
+        hdmi_vdma.readchannel.mode = hdmi_mode
+        hdmi_vdma.writechannel.mode = hdmi_mode
+        hdmi_vdma.readchannel.start()
+        hdmi_vdma.writechannel.start()
+        hdmi_vdma.readchannel.tie(hdmi_vdma.writechannel)
 
         rc = lib.start_dma_worker(
             dummy_desc_buf.ctypes.data,
@@ -859,6 +976,12 @@ def main():
         lib.stop_dma_worker()
         try:
             tpg.write(0x00, 0x0)
+            if hdmi_vdma.writechannel.running:
+                hdmi_vdma.writechannel.stop()
+            if hdmi_vdma.readchannel.running:
+                hdmi_vdma.readchannel.stop()
+            if hasattr(hdmi_vdma, "close"):
+                hdmi_vdma.close()
             if vdma.readchannel.running:
                 vdma.readchannel.stop()
             if vdma.writechannel.running:

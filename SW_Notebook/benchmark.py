@@ -180,7 +180,8 @@ def wait_vdma_frame(timeout_sec=5.0):
     _ = vdma.readchannel.readframe()
     process_and_rearm_dma()
 
-ref_image_path = ref_images[0]
+coke_ref = [f for f in ref_images if os.path.basename(f).lower() == 'coke_ref.jpg']
+ref_image_path = coke_ref[0] if coke_ref else ref_images[0]
 print(f"\nChargement de l'image de référence : {ref_image_path}", flush=True)
 send_image_to_vdma(ref_image_path, enable_readchannel=True)
 

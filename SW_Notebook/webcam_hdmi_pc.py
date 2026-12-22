@@ -192,24 +192,27 @@ def letterbox(img, target_w=1280, target_h=720):
 def resolve_local_references(script_dir, cli_refs):
     requested = cli_refs if cli_refs else REFERENCE_IMAGES
     images_dir = os.path.join(script_dir, "images")
+    refs_dir = os.path.join(images_dir, "refs")
 
     if not requested:
-        if not os.path.isdir(images_dir):
-            raise RuntimeError(f"Dossier images introuvable : {images_dir}")
-        refs = sorted([
-            os.path.join(images_dir, f)
-            for f in os.listdir(images_dir)
-            if f.lower().endswith(VALID_EXT) and "_ref" in f.lower()
-        ])
-        if not refs:
-            raise RuntimeError(f"Aucune image '*_ref.*' trouvée dans {images_dir}")
-        return refs
+        for search_dir in (refs_dir, images_dir):
+            if os.path.isdir(search_dir):
+                refs = sorted([
+                    os.path.join(search_dir, f)
+                    for f in os.listdir(search_dir)
+                    if f.lower().endswith(VALID_EXT) and "_ref" in f.lower()
+                ])
+                if refs:
+                    return refs
+        raise RuntimeError(f"Aucune image '*_ref.*' trouvée dans {refs_dir} ni {images_dir}")
 
     resolved = []
     for item in requested:
         candidates = [
             item,
             os.path.join(script_dir, item),
+            os.path.join(refs_dir, item),
+            os.path.join(refs_dir, os.path.basename(item)),
             os.path.join(images_dir, item),
             os.path.join(images_dir, os.path.basename(item)),
         ]

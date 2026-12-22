@@ -8,9 +8,9 @@ param (
     [int]$HdmiFastThreshold = 35,
     [int]$HammingThreshold = 56,
     [int]$MinMatches = 20,
-    [double]$MinRatio = 0.07,
+    [double]$MinRatio = 0.03,
     [double]$MinMargin = 1.45,
-    [double]$ReportHz = 4.0,
+    [double]$ReportHz = 20.0,
     [switch]$Preview,
     [string[]]$Refs = @()
 )

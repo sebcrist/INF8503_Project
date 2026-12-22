@@ -59,14 +59,32 @@ $remoteImagesDir = "$TargetDir/images"
 
 if (Test-Path $localImagesDir) {
     Write-Host "`n[2/4] Transferring images directory to the FPGA..." -ForegroundColor Cyan
-    ssh -i "$sshKeyPath" ${BoardUser}@${BoardHost} "mkdir -p '$remoteImagesDir'"
-    
-    Get-ChildItem -Path $localImagesDir -File | ForEach-Object {
-        scp -i "$sshKeyPath" $_.FullName "${BoardUser}@${BoardHost}:${remoteImagesDir}/$($_.Name)"
+    ssh -i "$sshKeyPath" ${BoardUser}@${BoardHost} "mkdir -p '$remoteImagesDir' '$remoteImagesDir/refs'"
+
+    $allImageFiles = Get-ChildItem -Path $localImagesDir -Recurse -File
+    if ($allImageFiles.Count -gt 0) {
+        $imgPaths = [System.Collections.Generic.List[string]]::new()
+        foreach ($f in $allImageFiles) { $imgPaths.Add($f.FullName) }
+        scp -i "$sshKeyPath" $imgPaths "${BoardUser}@${BoardHost}:${remoteImagesDir}/"
         if ($LASTEXITCODE -ne 0) {
-            Write-Host "Failed to transfer image: $($_.Name)" -ForegroundColor Red
-        } else {
-            Write-Host "Transferred: $($_.Name)" -ForegroundColor Green
+            Write-Host "Failed to transfer image files." -ForegroundColor Red
+            exit 1
+        }
+        Write-Host "Transferred $($allImageFiles.Count) image(s) to ${remoteImagesDir}/." -ForegroundColor Green
+    }
+
+    $localRefsDir = Join-Path $localImagesDir "refs"
+    if (Test-Path $localRefsDir) {
+        $refFiles = Get-ChildItem -Path $localRefsDir -File
+        if ($refFiles.Count -gt 0) {
+            $refPaths = [System.Collections.Generic.List[string]]::new()
+            foreach ($f in $refFiles) { $refPaths.Add($f.FullName) }
+            scp -i "$sshKeyPath" $refPaths "${BoardUser}@${BoardHost}:${remoteImagesDir}/refs/"
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "Failed to transfer reference images to refs/." -ForegroundColor Red
+                exit 1
+            }
+            Write-Host "Transferred $($refFiles.Count) reference image(s) to ${remoteImagesDir}/refs/." -ForegroundColor Green
         }
     }
 } else {
@@ -75,7 +93,7 @@ if (Test-Path $localImagesDir) {
 
 Write-Host "`n[3/4] Transferring source code and scripts..." -ForegroundColor Cyan
 
-$sourceFiles = Get-ChildItem -Path $PSScriptRoot -Include "*.cpp", "*.h", "*.hpp", "*.py" -Recurse -File
+$sourceFiles = Get-ChildItem -Path $PSScriptRoot -Include "*.cpp", "*.h", "*.hpp", "*.py", "*.ipynb" -Recurse -File
 $filesToCopy = [System.Collections.Generic.List[string]]::new()
 foreach ($f in $sourceFiles) {
     $filesToCopy.Add($f.FullName)
