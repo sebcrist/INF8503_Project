@@ -61,6 +61,7 @@ fsm_encoding.os
 tab_*/
 webtalk.*
 vivado_pid*.str
+*.str
 hs_err_pid*
 xelab.*
 xsim.*
@@ -111,3 +112,5 @@ script.tcl
 **/NA/
 /HW_Vitis/solution1/
 /ip_repo/
+/SW_Notebook/eval_720p/
+/SW_Notebook/eval_results/
